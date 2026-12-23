@@ -1,12 +1,22 @@
+# Dependencies
 node_modules/
+
+# Build & Runtime Outputs
 build/
 dist/
+dev-dist/
 server.js
 coverage/
-.DS_Store
-*.log
+
+# Environment & Local Private Files (never commit)
 .env*
 !.env.example
-
-# Local-only Git sync script (do not push)
+local/
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
 sync.sh
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log

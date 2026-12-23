@@ -18,11 +18,10 @@ import {
 } from 'lucide-react';
 import { AppUser, SessionUser, UserRole } from '../types';
 import {
+  adminResetUserPasswordAsync,
   createUserAsync,
   deleteUserAsync,
-  isSyntheticAuthEmail,
   loadUsers,
-  sendPasswordResetAsync,
   syncUsersFromCloud,
   validatePasswordStrength,
 } from '../lib/auth';
@@ -54,9 +53,12 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Selected user for password reset guidance / email trigger
+  // Admin quick reset password state (via backend Firebase Admin API)
   const [resetTargetUser, setResetTargetUser] = useState<AppUser | null>(null);
-  const [isSendingReset, setIsSendingReset] = useState(false);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
 
   // Sync state
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
@@ -161,7 +163,11 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     const result = await deleteUserAsync(targetUser, currentUser);
     if (result.success) {
       playChime('info');
-      setSuccessMessage(`已成功移除帳號「${targetUser.username}」`);
+      setSuccessMessage(
+        result.warning
+          ? `已移除帳號「${targetUser.username}」：${result.warning}`
+          : `已完整刪除帳號「${targetUser.username}」`
+      );
       refreshList();
     } else {
       setErrorMessage(result.error || '刪除帳號失敗');
@@ -169,20 +175,40 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     }
   };
 
-  // Handle sending password reset email (when account has a real email)
-  const handleSendPasswordReset = async () => {
+  // Handle admin direct password reset via backend Firebase Admin API
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!resetTargetUser) return;
     setErrorMessage('');
     setSuccessMessage('');
-    setIsSendingReset(true);
-    const result = await sendPasswordResetAsync(resetTargetUser, currentUser);
-    setIsSendingReset(false);
+
+    const strengthError = validatePasswordStrength(resetNewPassword);
+    if (strengthError) {
+      setErrorMessage(strengthError);
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setErrorMessage('兩次密碼輸入不一致');
+      return;
+    }
+
+    setIsResettingPassword(true);
+    const result = await adminResetUserPasswordAsync(
+      resetTargetUser,
+      resetNewPassword,
+      currentUser
+    );
+    setIsResettingPassword(false);
+
     if (result.success) {
       playChime('success');
-      setSuccessMessage(`已向「${resetTargetUser.email}」寄送密碼重設信！`);
+      setSuccessMessage(`已成功重設「${resetTargetUser.username}」的密碼！`);
       setResetTargetUser(null);
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      refreshList();
     } else {
-      setErrorMessage(result.error || '寄送重設密碼信失敗');
+      setErrorMessage(result.error || '重設密碼失敗');
       playChime('urgent');
     }
   };
@@ -520,14 +546,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 </button>
               </div>
 
-              {/* Admin Password Reset Box (Firebase Auth safe flow) */}
+              {/* Admin Quick Reset Password Box (via backend Firebase Admin API) */}
               {resetTargetUser && (
                 <div className="p-4 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 space-y-3 animate-in fade-in">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <KeyRound className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                       <span className="text-xs font-bold text-purple-900 dark:text-purple-200">
-                        重設密碼：{resetTargetUser.displayName} ({resetTargetUser.username})
+                        管理員重設密碼：{resetTargetUser.displayName} ({resetTargetUser.username})
                       </span>
                     </div>
                     <button
@@ -539,19 +565,58 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     </button>
                   </div>
 
-                  {isSyntheticAuthEmail(resetTargetUser.email) ? (
-                    <p className="text-xs text-purple-800 dark:text-purple-200 leading-relaxed">
-                      此帳號使用系統虛擬登入信箱（<span className="font-mono">{resetTargetUser.email || resetTargetUser.username}</span>），
-                      無法直接寄送重設密碼信。基於 Firebase Auth 安全架構，請前往{' '}
-                      <strong>Firebase Console → Authentication → Users</strong> 進行密碼重設。
-                    </p>
-                  ) : (
-                    <div className="space-y-3">
-                      <p className="text-xs text-purple-800 dark:text-purple-200">
-                        將透過 Firebase Auth 寄送安全的密碼重設連結至{' '}
-                        <span className="font-mono font-semibold">{resetTargetUser.email}</span>。
-                      </p>
-                      <div className="flex items-center justify-end gap-2">
+                  <form onSubmit={handleAdminResetPassword} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="relative">
+                        <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type={showResetPassword ? 'text' : 'password'}
+                          required
+                          value={resetNewPassword}
+                          onChange={(e) => setResetNewPassword(e.target.value)}
+                          placeholder="新密碼 (至少 8 碼，含英文與數字)"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="relative">
+                        <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type={showResetPassword ? 'text' : 'password'}
+                          required
+                          value={resetConfirmPassword}
+                          onChange={(e) => setResetConfirmPassword(e.target.value)}
+                          placeholder="確認新密碼"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPassword(!showResetPassword)}
+                          className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          {showResetPassword ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                          <span>{showResetPassword ? '隱藏密碼' : '顯示密碼'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const pwd = generateSecurePassword(10);
+                            setResetNewPassword(pwd);
+                            setResetConfirmPassword(pwd);
+                            setShowResetPassword(true);
+                          }}
+                          className="text-[11px] text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1 cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>隨機產生強密碼</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setResetTargetUser(null)}
@@ -560,16 +625,15 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                           取消
                         </button>
                         <button
-                          type="button"
-                          disabled={isSendingReset}
-                          onClick={handleSendPasswordReset}
+                          type="submit"
+                          disabled={isResettingPassword}
                           className="px-4 py-1.5 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
                         >
-                          {isSendingReset ? '寄送中...' : '寄送重設密碼信'}
+                          {isResettingPassword ? '更新中...' : '儲存新密碼'}
                         </button>
                       </div>
                     </div>
-                  )}
+                  </form>
                 </div>
               )}
 
@@ -635,6 +699,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                             type="button"
                             onClick={() => {
                               setResetTargetUser(u);
+                              setResetNewPassword('');
+                              setResetConfirmPassword('');
                               setErrorMessage('');
                               setSuccessMessage('');
                             }}

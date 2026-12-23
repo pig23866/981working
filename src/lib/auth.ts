@@ -10,6 +10,7 @@ import {
   fetchUserProfileByUid,
   fetchUsersFromCloud,
   fromAuthEmail,
+  getCurrentIdToken,
   saveUserToCloud,
   sendUserPasswordResetEmail,
   signInWithFirebase,
@@ -411,6 +412,72 @@ export async function changeOwnPasswordAsync(
   }
 }
 
+export async function adminResetUserPasswordAsync(
+  targetUser: AppUser,
+  newPassword: string,
+  operatorActor: SessionUser
+): Promise<{ success: boolean; error?: string }> {
+  if (operatorActor.role !== 'admin') {
+    logAuditEvent({
+      category: 'security',
+      action: '越權重設密碼攔截',
+      level: 'security',
+      actor: operatorActor,
+      target: targetUser.username,
+      details: `非管理員身分嘗試重設「${targetUser.username}」密碼，已被阻擋。`,
+    });
+    return { success: false, error: '權限不足：僅系統管理員可重設他人密碼' };
+  }
+
+  const strengthError = validatePasswordStrength(newPassword);
+  if (strengthError) {
+    return { success: false, error: strengthError };
+  }
+
+  try {
+    const idToken = await getCurrentIdToken();
+    const res = await fetch('/api/admin/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        targetUid: targetUser.uid,
+        newPassword,
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as { success?: boolean; error?: string };
+    if (!res.ok) {
+      return {
+        success: false,
+        error:
+          data.error ||
+          (res.status === 404 || res.status === 502 || res.status === 504
+            ? '無法連線至管理後端 API，請確認已啟動 npm run dev:api 或 npm start'
+            : `重設密碼失敗（HTTP ${res.status}）`),
+      };
+    }
+
+    logAuditEvent({
+      category: 'auth',
+      action: '管理員重設密碼',
+      level: 'info',
+      actor: operatorActor,
+      target: targetUser.username,
+      details: `管理員「${operatorActor.displayName}」透過後端 Firebase Admin API 重設了「${targetUser.username}」的密碼並撤銷舊登入權杖。`,
+    });
+
+    return { success: true };
+  } catch {
+    return {
+      success: false,
+      error: '無法連線至後端 Admin API，請確認伺服器已啟動（npm run dev:api 或 npm start）。',
+    };
+  }
+}
+
 export async function sendPasswordResetAsync(
   targetUser: AppUser,
   operatorActor: SessionUser
@@ -533,7 +600,7 @@ export async function createUserAsync(
 export async function deleteUserAsync(
   targetUser: AppUser,
   currentAdmin: SessionUser
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; warning?: string }> {
   if (currentAdmin.role !== 'admin') {
     logAuditEvent({
       category: 'security',
@@ -553,9 +620,29 @@ export async function deleteUserAsync(
     return { success: false, error: '系統預設管理員 (Admin) 受系統保護，不可刪除' };
   }
 
-  const ok = await deleteUserFromCloud(targetUser.uid);
-  if (!ok) {
-    return { success: false, error: '刪除 Firestore 使用者資料失敗，請檢查權限設定' };
+  // Prefer backend Admin API so both Firebase Auth credential and Firestore profile are removed
+  let deletedViaAdminApi = false;
+  try {
+    const idToken = await getCurrentIdToken();
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUser.uid)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (res.ok) {
+      deletedViaAdminApi = true;
+    } else if (res.status !== 404 && res.status !== 502 && res.status !== 503 && res.status !== 504) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      return { success: false, error: data.error || `刪除帳號失敗（HTTP ${res.status}）` };
+    }
+  } catch {
+    // Backend Admin API unavailable; fall back to Firestore-only removal
+  }
+
+  if (!deletedViaAdminApi) {
+    const ok = await deleteUserFromCloud(targetUser.uid);
+    if (!ok) {
+      return { success: false, error: '刪除 Firestore 使用者資料失敗，請檢查權限設定' };
+    }
   }
 
   const remaining = loadUsers().filter((u) => u.uid !== targetUser.uid);
@@ -567,10 +654,17 @@ export async function deleteUserAsync(
     level: 'warn',
     actor: currentAdmin,
     target: targetUser.username,
-    details: `已停用並移除「${targetUser.displayName} (${targetUser.username})」之系統資料（如需完全刪除登入憑證，請同步至 Firebase Console → Authentication 移除）。`,
+    details: deletedViaAdminApi
+      ? `已透過後端 Admin API 完整刪除「${targetUser.displayName} (${targetUser.username})」的 Firebase Auth 憑證與 Firestore 資料。`
+      : `已移除「${targetUser.displayName} (${targetUser.username})」之系統權限資料（後端 Admin API 未啟用，Firebase Auth 憑證可於 Console 同步刪除）。`,
   });
 
-  return { success: true };
+  return deletedViaAdminApi
+    ? { success: true }
+    : {
+        success: true,
+        warning: '已移除系統權限資料（後端 Admin API 未連線，如需同步刪除 Auth 憑證請啟動後端或至 Firebase Console 處理）。',
+      };
 }
 
 // ==========================================

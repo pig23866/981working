@@ -77,6 +77,14 @@ export function subscribeToFirebaseAuth(callback: (user: User | null) => void): 
   return onAuthStateChanged(auth, callback);
 }
 
+export async function getCurrentIdToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('尚未登入，請重新登入後再試');
+  }
+  return user.getIdToken();
+}
+
 export async function changeOwnFirebasePassword(
   currentPassword: string,
   newPassword: string

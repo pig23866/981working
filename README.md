@@ -64,6 +64,7 @@ VITE_AUTH_EMAIL_DOMAIN="981working.app"
 ```
 
 > Firebase 連線設定位於 `firebase-applet-config.json`。
+> 若需於網頁管理介面直接**重設學員密碼**與**完整刪除帳號**，請從 **Firebase Console → 專案設定 → 服務帳戶** 下載私密金鑰並放入 `local/` 資料夾（已被 `.gitignore` 忽略，不會推送至 Git），或於部署環境設定 `GOOGLE_APPLICATION_CREDENTIALS` / `FIREBASE_SERVICE_ACCOUNT_JSON`。
 
 ### 2. Firebase Console 設定與初始化帳號
 1. 前往 **Firebase Console → Authentication → Sign-in method**，啟用 **Email/Password** 登入方式。
@@ -93,8 +94,9 @@ VITE_AUTH_EMAIL_DOMAIN="981working.app"
 
 ### 3. 啟動與建置指令
 ```bash
-# 開發伺服器
+# 開發伺服器（前端 port 3000；另開終端機跑 dev:api 可啟用管理員重設密碼 API）
 npm run dev
+npm run dev:api
 
 # TypeScript 嚴格型別檢查
 npm run lint
