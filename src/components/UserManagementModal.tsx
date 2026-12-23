@@ -18,15 +18,15 @@ import {
 } from 'lucide-react';
 import { AppUser, SessionUser, UserRole } from '../types';
 import {
-  createUser,
-  deleteUser,
+  createUserAsync,
+  deleteUserAsync,
+  isSyntheticAuthEmail,
   loadUsers,
-  changePassword,
-  syncUsersWithCloud,
+  sendPasswordResetAsync,
   syncUsersFromCloud,
   validatePasswordStrength,
 } from '../lib/auth';
-import { subscribeToUsers } from '../lib/firebase';
+import { fetchUsersFromCloud, subscribeToUsers } from '../lib/firebase';
 import { playChime } from '../lib/notifications';
 import { generateSecurePassword } from '../lib/integrity';
 import confetti from 'canvas-confetti';
@@ -54,11 +54,9 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Quick reset password state for list tab
+  // Selected user for password reset guidance / email trigger
   const [resetTargetUser, setResetTargetUser] = useState<AppUser | null>(null);
-  const [resetNewPassword, setResetNewPassword] = useState('');
-  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
-  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
 
   // Sync state
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
@@ -101,7 +99,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   // Submit new user creation
-  const handleCreateUser = (e: React.FormEvent) => {
+  const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
     setSuccessMessage('');
@@ -118,57 +116,52 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     }
 
     setIsSubmitting(true);
+    const result = await createUserAsync(
+      {
+        username: newUsername,
+        displayName: newDisplayName,
+        password: newPassword,
+        role: newRole,
+      },
+      currentUser
+    );
+    setIsSubmitting(false);
 
-    setTimeout(() => {
-      const result = createUser(
-        {
-          username: newUsername,
-          displayName: newDisplayName,
-          password: newPassword,
-          role: newRole,
-        },
-        currentUser
-      );
-
-      setIsSubmitting(false);
-
-      if (result.success && result.user) {
-        setSuccessMessage(`帳號「${result.user.username}」建立成功！`);
-        playChime('success');
-        confetti({ particleCount: 35, spread: 60, origin: { y: 0.7 } });
-        refreshList();
-        // Reset form
-        setNewUsername('');
-        setNewDisplayName('');
-        setNewPassword('');
-        setConfirmPassword('');
-        setNewRole('user');
-      } else {
-        setErrorMessage(result.error || '建立帳號失敗');
-        playChime('urgent');
-      }
-    }, 250);
+    if (result.success && result.user) {
+      setSuccessMessage(`帳號「${result.user.username}」建立成功！`);
+      playChime('success');
+      confetti({ particleCount: 35, spread: 60, origin: { y: 0.7 } });
+      refreshList();
+      setNewUsername('');
+      setNewDisplayName('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setNewRole('user');
+    } else {
+      setErrorMessage(result.error || '建立帳號失敗');
+      playChime('urgent');
+    }
   };
 
   // Handle deleting a user
-  const handleDeleteUser = (usernameToDelete: string) => {
-    if (usernameToDelete.toLowerCase() === currentUser.username.toLowerCase()) {
+  const handleDeleteUser = async (targetUser: AppUser) => {
+    if (targetUser.uid === currentUser.uid) {
       setErrorMessage('無法刪除目前正在登入的管理員帳號');
       return;
     }
 
     if (
       !window.confirm(
-        `確定要刪除帳號「${usernameToDelete}」嗎？刪除後該使用者將無法登入系統。`
+        `確定要移除帳號「${targetUser.username}」嗎？移除後該使用者將無法存取系統資料（如需永久刪除登入憑證，請同步至 Firebase Console → Authentication 移除）。`
       )
     ) {
       return;
     }
 
-    const result = deleteUser(usernameToDelete, currentUser.username, currentUser);
+    const result = await deleteUserAsync(targetUser, currentUser);
     if (result.success) {
       playChime('info');
-      setSuccessMessage(`已成功刪除帳號「${usernameToDelete}」`);
+      setSuccessMessage(`已成功移除帳號「${targetUser.username}」`);
       refreshList();
     } else {
       setErrorMessage(result.error || '刪除帳號失敗');
@@ -176,33 +169,20 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     }
   };
 
-  // Handle submitting quick reset password from admin
-  const handleAdminResetPassword = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Handle sending password reset email (when account has a real email)
+  const handleSendPasswordReset = async () => {
     if (!resetTargetUser) return;
     setErrorMessage('');
     setSuccessMessage('');
-
-    const strengthError = validatePasswordStrength(resetNewPassword);
-    if (strengthError) {
-      setErrorMessage(strengthError);
-      return;
-    }
-    if (resetNewPassword !== resetConfirmPassword) {
-      setErrorMessage('兩次密碼輸入不一致');
-      return;
-    }
-
-    const result = changePassword(resetTargetUser.username, '', resetNewPassword, true, currentUser);
+    setIsSendingReset(true);
+    const result = await sendPasswordResetAsync(resetTargetUser, currentUser);
+    setIsSendingReset(false);
     if (result.success) {
       playChime('success');
-      setSuccessMessage(`已成功重設「${resetTargetUser.username}」的密碼！`);
+      setSuccessMessage(`已向「${resetTargetUser.email}」寄送密碼重設信！`);
       setResetTargetUser(null);
-      setResetNewPassword('');
-      setResetConfirmPassword('');
-      refreshList();
     } else {
-      setErrorMessage(result.error || '重設密碼失敗');
+      setErrorMessage(result.error || '寄送重設密碼信失敗');
       playChime('urgent');
     }
   };
@@ -213,7 +193,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     setErrorMessage('');
     setSuccessMessage('');
     try {
-      await syncUsersWithCloud();
+      const cloudUsers = await fetchUsersFromCloud();
+      syncUsersFromCloud(cloudUsers);
       refreshList();
       setSuccessMessage('帳號清單已更新');
       playChime('info');
@@ -451,7 +432,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         required
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="請設定初始密碼 (至少4碼)"
+                        placeholder="請設定初始密碼 (至少 8 碼，含英文與數字)"
                         className="w-full pl-10 pr-10 py-2.5 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-purple-500/25 focus:border-purple-500 text-slate-900 dark:text-white"
                       />
                     </div>
@@ -539,14 +520,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 </button>
               </div>
 
-              {/* Admin Quick Reset Password Box */}
+              {/* Admin Password Reset Box (Firebase Auth safe flow) */}
               {resetTargetUser && (
                 <div className="p-4 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 space-y-3 animate-in fade-in">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <KeyRound className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                       <span className="text-xs font-bold text-purple-900 dark:text-purple-200">
-                        管理員快速重設密碼：{resetTargetUser.displayName} ({resetTargetUser.username})
+                        重設密碼：{resetTargetUser.displayName} ({resetTargetUser.username})
                       </span>
                     </div>
                     <button
@@ -558,43 +539,19 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     </button>
                   </div>
 
-                  <form onSubmit={handleAdminResetPassword} className="space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="relative">
-                        <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type={showResetPassword ? 'text' : 'password'}
-                          required
-                          value={resetNewPassword}
-                          onChange={(e) => setResetNewPassword(e.target.value)}
-                          placeholder="請輸入新密碼 (至少4碼)"
-                          className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                        />
-                      </div>
-                      <div className="relative">
-                        <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type={showResetPassword ? 'text' : 'password'}
-                          required
-                          value={resetConfirmPassword}
-                          onChange={(e) => setResetConfirmPassword(e.target.value)}
-                          placeholder="確認新密碼"
-                          className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => setShowResetPassword(!showResetPassword)}
-                        className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 flex items-center gap-1 cursor-pointer"
-                      >
-                        {showResetPassword ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                        <span>{showResetPassword ? '隱藏密碼' : '顯示密碼'}</span>
-                      </button>
-
-                      <div className="flex items-center gap-2">
+                  {isSyntheticAuthEmail(resetTargetUser.email) ? (
+                    <p className="text-xs text-purple-800 dark:text-purple-200 leading-relaxed">
+                      此帳號使用系統虛擬登入信箱（<span className="font-mono">{resetTargetUser.email || resetTargetUser.username}</span>），
+                      無法直接寄送重設密碼信。基於 Firebase Auth 安全架構，請前往{' '}
+                      <strong>Firebase Console → Authentication → Users</strong> 進行密碼重設。
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      <p className="text-xs text-purple-800 dark:text-purple-200">
+                        將透過 Firebase Auth 寄送安全的密碼重設連結至{' '}
+                        <span className="font-mono font-semibold">{resetTargetUser.email}</span>。
+                      </p>
+                      <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setResetTargetUser(null)}
@@ -603,14 +560,16 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                           取消
                         </button>
                         <button
-                          type="submit"
-                          className="px-4 py-1.5 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow-xs cursor-pointer"
+                          type="button"
+                          disabled={isSendingReset}
+                          onClick={handleSendPasswordReset}
+                          className="px-4 py-1.5 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
                         >
-                          儲存新密碼
+                          {isSendingReset ? '寄送中...' : '寄送重設密碼信'}
                         </button>
                       </div>
                     </div>
-                  </form>
+                  )}
                 </div>
               )}
 
@@ -628,7 +587,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
                     return (
                       <div
-                        key={u.username}
+                        key={u.uid || u.username}
                         className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 gap-3"
                       >
                         <div className="flex items-center gap-3 min-w-0">
@@ -676,8 +635,6 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                             type="button"
                             onClick={() => {
                               setResetTargetUser(u);
-                              setResetNewPassword('');
-                              setResetConfirmPassword('');
                               setErrorMessage('');
                               setSuccessMessage('');
                             }}
@@ -691,7 +648,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                           {!isSelf && !isDefaultAdmin && (
                             <button
                               type="button"
-                              onClick={() => handleDeleteUser(u.username)}
+                              onClick={() => handleDeleteUser(u)}
                               className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xl btn-press cursor-pointer"
                               title="刪除此帳號"
                             >

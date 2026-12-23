@@ -1,23 +1,16 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   FileText,
   Search,
-  Filter,
   Trash2,
   Download,
-  Shield,
-  ShieldCheck,
   User,
   AlertTriangle,
-  Info,
   Clock,
-  Sparkles,
-  Lock,
   RotateCw,
-  Cloud,
 } from 'lucide-react';
-import { AuditLogEntry, LogCategory, LogLevel, SessionUser } from '../types';
+import { AuditLogEntry, LogCategory, SessionUser } from '../types';
 import { loadAuditLogs, clearAuditLogs, exportAuditLogsJSON } from '../lib/auditLogger';
 import { subscribeToAuditLogs, fetchAuditLogsFromCloud } from '../lib/firebase';
 import { playChime } from '../lib/notifications';

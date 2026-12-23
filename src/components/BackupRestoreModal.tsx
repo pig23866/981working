@@ -10,9 +10,6 @@ import {
   AlertCircle,
   FileCheck,
   RotateCcw,
-  ShieldCheck,
-  FileText,
-  Sparkles,
 } from 'lucide-react';
 import { Assignment, CourseEntry, SessionUser } from '../types';
 import {

@@ -23,6 +23,9 @@
     "allowImportingTsExtensions": true,
     "types": ["vite/client", "vite-plugin-pwa/client", "node"],
     "resolveJsonModule": true,
-    "noEmit": true
-  }
+    "noEmit": true,
+    "strict": true
+  },
+  "include": ["src", "server.ts", "vite.config.ts"],
+  "exclude": ["dist", "dev-dist", "node_modules", "server.js"]
 }

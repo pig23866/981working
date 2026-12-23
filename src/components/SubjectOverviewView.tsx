@@ -25,12 +25,9 @@ import {
   TrendingUp,
   PieChart as PieIcon,
   BarChart3,
-  Calendar,
   Layers,
   Sparkles,
-  HelpCircle,
   AlertTriangle,
-  RotateCcw,
 } from 'lucide-react';
 import { Subject, Assignment } from '../types';
 import { getUrgencyInfo } from '../lib/dateUtils';

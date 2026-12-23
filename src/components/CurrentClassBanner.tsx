@@ -4,21 +4,17 @@ import {
   Clock,
   User,
   Calendar,
-  ChevronRight,
   ArrowRight,
-  Sparkles,
   Plus,
-  BookOpen,
   Coffee,
   Sun,
   Moon,
   Compass,
   AlertCircle,
 } from 'lucide-react';
-import { CourseEntry, SchedulePeriod, CurrentClassStatus } from '../types';
+import { CourseEntry, CurrentClassStatus } from '../types';
 import {
   SCHEDULE_PERIODS,
-  SCHEDULE_HEADER_INFO,
   getCurrentClassStatus,
 } from '../lib/scheduleData';
 

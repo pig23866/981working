@@ -1,10 +1,24 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, deleteApp } from 'firebase/app';
+import {
+  getAuth,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  updatePassword,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
+  sendPasswordResetEmail,
+  User,
+  Auth,
+} from 'firebase/auth';
 import {
   getFirestore,
   collection,
   doc,
   getDoc,
   setDoc,
+  updateDoc,
   deleteDoc,
   onSnapshot,
   getDocs,
@@ -21,6 +35,85 @@ import { Assignment, CourseEntry, Subject, AuditLogEntry, AppUser, AssignmentPro
 
 // Initialize Firebase App instance
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+
+// Initialize Firebase Auth
+export const auth: Auth = getAuth(app);
+
+// Email domain mapping for username-based login (e.g. "98102" -> "98102@981working.app")
+export const AUTH_EMAIL_DOMAIN = (
+  import.meta.env.VITE_AUTH_EMAIL_DOMAIN || '981working.app'
+)
+  .trim()
+  .toLowerCase();
+
+export function toAuthEmail(usernameOrEmail: string): string {
+  const clean = usernameOrEmail.trim().toLowerCase();
+  if (clean.includes('@')) return clean;
+  return `${clean}@${AUTH_EMAIL_DOMAIN}`;
+}
+
+export function fromAuthEmail(email: string): string {
+  const clean = email.trim().toLowerCase();
+  const suffix = `@${AUTH_EMAIL_DOMAIN}`;
+  if (clean.endsWith(suffix)) {
+    return clean.slice(0, -suffix.length);
+  }
+  return clean.split('@')[0] || clean;
+}
+
+// ==========================================
+// 0. Firebase Authentication Helpers
+// ==========================================
+
+export async function signInWithFirebase(usernameOrEmail: string, password: string) {
+  return signInWithEmailAndPassword(auth, toAuthEmail(usernameOrEmail), password);
+}
+
+export async function signOutFromFirebase(): Promise<void> {
+  await signOut(auth);
+}
+
+export function subscribeToFirebaseAuth(callback: (user: User | null) => void): () => void {
+  return onAuthStateChanged(auth, callback);
+}
+
+export async function changeOwnFirebasePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('尚未登入或帳號缺少 Email 資訊，請重新登入後再試');
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
+}
+
+export async function sendUserPasswordResetEmail(usernameOrEmail: string): Promise<void> {
+  await sendPasswordResetEmail(auth, toAuthEmail(usernameOrEmail));
+}
+
+/**
+ * Provision a new Firebase Auth account without displacing the currently signed-in admin session.
+ * Uses an ephemeral secondary Firebase app instance and cleans it up immediately afterwards.
+ */
+export async function createFirebaseUserAsAdmin(
+  usernameOrEmail: string,
+  password: string
+): Promise<{ uid: string; email: string }> {
+  const email = toAuthEmail(usernameOrEmail);
+  const secondaryApp = initializeApp(firebaseConfig, `provision-${Date.now()}`);
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    const credential = await createUserWithEmailAndPassword(secondaryAuth, email, password);
+    const uid = credential.user.uid;
+    await signOut(secondaryAuth);
+    return { uid, email };
+  } finally {
+    await deleteApp(secondaryApp).catch(() => {});
+  }
+}
 
 // Initialize Cloud Firestore database with specified firestoreDatabaseId if configured
 export const db: Firestore = firebaseConfig.firestoreDatabaseId
@@ -50,33 +143,86 @@ const ASSIGNMENTS_COLLECTION = 'assignments';
 
 /**
  * 監聽雲端作業即時異動 (Real-time onSnapshot)
- * 當任何裝置新增、修改或刪除作業時，自動即時回傳最新作業陣列
+ * 管理員監聽全部作業；一般學生分別監聽全班作業與自己的私人作業（不需複合索引）
  */
 export function subscribeToAssignments(
+  user: { role: 'admin' | 'user'; uid: string },
   onUpdate: (assignments: Assignment[]) => void,
   onError?: (error: Error) => void
 ): () => void {
   const colRef = collection(db, ASSIGNMENTS_COLLECTION);
-  return onSnapshot(
-    colRef,
+
+  if (user.role === 'admin') {
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: Assignment[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as Assignment;
+          items.push({
+            ...data,
+            id: docSnap.id,
+          });
+        });
+        items.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime());
+        onUpdate(items);
+      },
+      (err) => {
+        console.error('Firestore assignments subscription error:', err);
+        if (onError) onError(err);
+      }
+    );
+  }
+
+  let classItems: Assignment[] = [];
+  let personalItems: Assignment[] = [];
+  const emitMerged = () => {
+    const merged = new Map<string, Assignment>();
+    classItems.forEach((item) => merged.set(item.id, item));
+    personalItems.forEach((item) => merged.set(item.id, item));
+    const list = Array.from(merged.values());
+    list.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime());
+    onUpdate(list);
+  };
+
+  const unsubClass = onSnapshot(
+    query(colRef, where('scope', '==', 'class')),
     (snapshot) => {
       const items: Assignment[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as Assignment;
-        items.push({
-          ...data,
-          id: docSnap.id,
-        });
+        items.push({ ...data, id: docSnap.id });
       });
-      // Sort by deadline ascending by default
-      items.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime());
-      onUpdate(items);
+      classItems = items;
+      emitMerged();
     },
     (err) => {
-      console.error('Firestore assignments subscription error:', err);
+      console.error('Firestore class assignments subscription error:', err);
       if (onError) onError(err);
     }
   );
+
+  const unsubPersonal = onSnapshot(
+    query(colRef, where('ownerUid', '==', user.uid)),
+    (snapshot) => {
+      const items: Assignment[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as Assignment;
+        items.push({ ...data, id: docSnap.id });
+      });
+      personalItems = items;
+      emitMerged();
+    },
+    (err) => {
+      console.error('Firestore personal assignments subscription error:', err);
+      if (onError) onError(err);
+    }
+  );
+
+  return () => {
+    unsubClass();
+    unsubPersonal();
+  };
 }
 
 /**
@@ -107,6 +253,7 @@ export async function saveAssignmentToCloud(assignment: Assignment): Promise<voi
       ...assignment,
       scope: assignment.scope === 'personal' ? 'personal' : 'class',
       ownerUsername: assignment.scope === 'personal' ? (assignment.ownerUsername || '').toLowerCase() : '',
+      ownerUid: assignment.scope === 'personal' ? assignment.ownerUid || '' : '',
       createdBy: assignment.createdBy || '',
       description: assignment.description || '',
       notes: assignment.notes || '',
@@ -278,7 +425,10 @@ export async function saveAuditLogToCloud(log: AuditLogEntry): Promise<void> {
       category: log.category,
       action: log.action,
       level: log.level || 'info',
-      actor: log.actor || { username: 'System', displayName: 'System', role: 'user' },
+      actor: {
+        ...(log.actor || { username: 'System', displayName: 'System', role: 'user' }),
+        uid: auth.currentUser?.uid || log.actor?.uid || '',
+      },
       target: log.target || '',
       details: log.details || '',
       hash: log.hash || '',
@@ -359,30 +509,46 @@ export async function clearAuditLogsInCloud(): Promise<void> {
 
 const USERS_COLLECTION = 'users';
 
+export async function updateUserLastLogin(uid: string): Promise<void> {
+  if (!uid) return;
+  try {
+    await updateDoc(doc(db, USERS_COLLECTION, uid), {
+      lastLoginAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn(`Failed to update lastLoginAt for ${uid}:`, err);
+  }
+}
+
 /**
- * 寫入或更新單筆使用者帳號至雲端 Firestore (回傳儲存成功與否)
+ * 寫入或更新單筆使用者資料至雲端 Firestore（以 Firebase Auth UID 為文件 ID，絕不儲存密碼或 passwordHash）
  */
 export async function saveUserToCloud(user: AppUser): Promise<boolean> {
+  if (!user.uid) {
+    console.error('Cannot save user profile without Firebase Auth uid.');
+    return false;
+  }
   try {
-    const docRef = doc(db, USERS_COLLECTION, user.username);
+    const docRef = doc(db, USERS_COLLECTION, user.uid);
     const sanitized = removeUndefinedFields({
+      uid: user.uid,
       username: user.username,
       displayName: user.displayName,
       role: user.role,
-      passwordHash: user.passwordHash,
+      email: user.email || toAuthEmail(user.username),
       createdAt: user.createdAt || new Date().toISOString(),
       lastLoginAt: user.lastLoginAt || '',
     });
     await setDoc(docRef, sanitized, { merge: true });
     return true;
   } catch (err) {
-    console.error(`Failed to save user ${user.username} to Firestore:`, err);
+    console.error(`Failed to save user ${user.username} (${user.uid}) to Firestore:`, err);
     return false;
   }
 }
 
 /**
- * 批次上傳多組使用者帳號至雲端 Firestore
+ * 批次上傳多組使用者資料至雲端 Firestore
  */
 export async function batchSaveUsersToCloud(users: AppUser[]): Promise<{ success: number; failed: number }> {
   let success = 0;
@@ -396,21 +562,21 @@ export async function batchSaveUsersToCloud(users: AppUser[]): Promise<{ success
 }
 
 /**
- * 從雲端 Firestore 刪除指定帳號 (回傳刪除成功與否)
+ * 從雲端 Firestore 刪除指定使用者資料 (依 Firebase Auth UID)
  */
-export async function deleteUserFromCloud(username: string): Promise<boolean> {
+export async function deleteUserFromCloud(uid: string): Promise<boolean> {
   try {
-    const docRef = doc(db, USERS_COLLECTION, username);
+    const docRef = doc(db, USERS_COLLECTION, uid);
     await deleteDoc(docRef);
     return true;
   } catch (err) {
-    console.error(`Failed to delete user ${username} from Firestore:`, err);
+    console.error(`Failed to delete user ${uid} from Firestore:`, err);
     return false;
   }
 }
 
 /**
- * 監聽雲端帳號列表即時異動
+ * 監聽雲端帳號列表即時異動 (僅管理員使用)
  */
 export function subscribeToUsers(
   onUpdate: (users: AppUser[]) => void,
@@ -422,7 +588,8 @@ export function subscribeToUsers(
     (snapshot) => {
       const items: AppUser[] = [];
       snapshot.forEach((docSnap) => {
-        items.push(docSnap.data() as AppUser);
+        const data = docSnap.data() as AppUser;
+        items.push({ ...data, uid: data.uid || docSnap.id });
       });
       onUpdate(items);
     },
@@ -434,35 +601,23 @@ export function subscribeToUsers(
 }
 
 /**
- * 依單一帳號查詢雲端使用者（登入驗證專用，避免未登入前拉取全體帳號）
+ * 依 Firebase Auth UID 讀取單一使用者設定檔
  */
-export async function fetchUserByUsernameFromCloud(username: string): Promise<AppUser | null> {
-  const clean = username.trim();
-  if (!clean) return null;
-
-  const candidates = Array.from(
-    new Set([
-      clean,
-      clean.toLowerCase(),
-      clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase(),
-    ])
-  );
-
-  for (const candidate of candidates) {
-    try {
-      const snap = await getDoc(doc(db, USERS_COLLECTION, candidate));
-      if (snap.exists()) {
-        return snap.data() as AppUser;
-      }
-    } catch (err) {
-      console.warn(`Failed to fetch user ${candidate} from Firestore:`, err);
-    }
+export async function fetchUserProfileByUid(uid: string): Promise<AppUser | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, USERS_COLLECTION, uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as AppUser;
+    return { ...data, uid: data.uid || snap.id };
+  } catch (err) {
+    console.error(`Failed to fetch user profile for ${uid}:`, err);
+    return null;
   }
-  return null;
 }
 
 /**
- * 主動從雲端拉取所有使用者帳號
+ * 主動從雲端拉取所有使用者資料 (僅管理員使用)
  */
 export async function fetchUsersFromCloud(): Promise<AppUser[]> {
   try {
@@ -470,29 +625,13 @@ export async function fetchUsersFromCloud(): Promise<AppUser[]> {
     const snapshot = await getDocs(colRef);
     const items: AppUser[] = [];
     snapshot.forEach((docSnap) => {
-      items.push(docSnap.data() as AppUser);
+      const data = docSnap.data() as AppUser;
+      items.push({ ...data, uid: data.uid || docSnap.id });
     });
     return items;
   } catch (err) {
     console.error('Failed to fetch users from Firestore:', err);
     return [];
-  }
-}
-
-/**
- * 首次雲端初始化種子帳號（若雲端為空則自動上傳初始學員與管理員）
- */
-export async function seedInitialUsersIfEmpty(seedUsers: AppUser[]): Promise<void> {
-  try {
-    const colRef = collection(db, USERS_COLLECTION);
-    const snapshot = await getDocs(colRef);
-    if (snapshot.empty) {
-      for (const u of seedUsers) {
-        await saveUserToCloud(u);
-      }
-    }
-  } catch (err) {
-    console.warn('Notice seeding users to cloud:', err);
   }
 }
 
@@ -511,6 +650,7 @@ export async function saveAssignmentProgressToCloud(progress: AssignmentProgress
     const sanitized = removeUndefinedFields({
       id: progress.id,
       assignmentId: progress.assignmentId,
+      ownerUid: progress.ownerUid,
       username: progress.username.toLowerCase(),
       displayName: progress.displayName,
       status: progress.status,
@@ -526,15 +666,15 @@ export async function saveAssignmentProgressToCloud(progress: AssignmentProgress
 }
 
 /**
- * 監聽特定學員的所有作業進度 (學員專用)
+ * 監聽特定學員的所有作業進度 (學員專用，依 ownerUid 隔離)
  */
 export function subscribeToUserProgress(
-  username: string,
+  uid: string,
   onUpdate: (progresses: AssignmentProgress[]) => void,
   onError?: (error: Error) => void
 ): () => void {
   const colRef = collection(db, PROGRESS_COLLECTION);
-  const q = query(colRef, where('username', '==', username.toLowerCase()));
+  const q = query(colRef, where('ownerUid', '==', uid));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -619,8 +759,9 @@ export async function deleteAssignmentProgressForAssignment(assignmentId: string
 /**
  * 手動主動強制從雲端拉取最新作業、課表與（依角色授權之）日誌、帳號與進度資料
  */
-export async function manualSyncAllData(requester?: {
+export async function manualSyncAllData(requester: {
   role: 'admin' | 'user';
+  uid: string;
   username: string;
 }): Promise<{
   assignments: Assignment[];
@@ -629,12 +770,33 @@ export async function manualSyncAllData(requester?: {
   users: AppUser[];
   progresses: AssignmentProgress[];
 }> {
-  // Fetch assignments
-  const assignSnapshot = await getDocs(collection(db, ASSIGNMENTS_COLLECTION));
+  const isAdmin = requester.role === 'admin';
+
+  // Fetch assignments (scoped for non-admin students)
+  const assignCol = collection(db, ASSIGNMENTS_COLLECTION);
   const assignments: Assignment[] = [];
-  assignSnapshot.forEach((docSnap) => {
-    assignments.push(docSnap.data() as Assignment);
-  });
+  if (isAdmin) {
+    const assignSnapshot = await getDocs(assignCol);
+    assignSnapshot.forEach((docSnap) => {
+      const data = docSnap.data() as Assignment;
+      assignments.push({ ...data, id: docSnap.id });
+    });
+  } else {
+    const [classSnap, personalSnap] = await Promise.all([
+      getDocs(query(assignCol, where('scope', '==', 'class'))),
+      getDocs(query(assignCol, where('ownerUid', '==', requester.uid))),
+    ]);
+    const merged = new Map<string, Assignment>();
+    classSnap.forEach((docSnap) => {
+      const data = docSnap.data() as Assignment;
+      merged.set(docSnap.id, { ...data, id: docSnap.id });
+    });
+    personalSnap.forEach((docSnap) => {
+      const data = docSnap.data() as Assignment;
+      merged.set(docSnap.id, { ...data, id: docSnap.id });
+    });
+    assignments.push(...merged.values());
+  }
   assignments.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime());
 
   // Fetch schedule
@@ -645,8 +807,6 @@ export async function manualSyncAllData(requester?: {
   });
   courses.sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.period - b.period);
 
-  const isAdmin = !requester || requester.role === 'admin';
-
   // Only admins fetch audit logs, user list, and full class progress
   const logs = isAdmin ? await fetchAuditLogsFromCloud() : [];
   const users = isAdmin ? await fetchUsersFromCloud() : [];
@@ -654,11 +814,11 @@ export async function manualSyncAllData(requester?: {
   let progresses: AssignmentProgress[] = [];
   if (isAdmin) {
     progresses = await fetchAllProgressFromCloud();
-  } else if (requester?.username) {
+  } else if (requester.uid) {
     try {
       const q = query(
         collection(db, PROGRESS_COLLECTION),
-        where('username', '==', requester.username.toLowerCase())
+        where('ownerUid', '==', requester.uid)
       );
       const snap = await getDocs(q);
       snap.forEach((docSnap) => {

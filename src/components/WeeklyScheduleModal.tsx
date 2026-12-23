@@ -1,20 +1,16 @@
 import React, { useState } from 'react';
 import {
   X,
-  Calendar,
-  Clock,
   MapPin,
   User,
   Plus,
-  BookOpen,
   Copy,
   Check,
   RotateCcw,
   Edit2,
-  ExternalLink,
   Info,
 } from 'lucide-react';
-import { CourseEntry, SchedulePeriod } from '../types';
+import { CourseEntry } from '../types';
 import {
   SCHEDULE_PERIODS,
   SCHEDULE_HEADER_INFO,

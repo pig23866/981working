@@ -1,76 +1,549 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following Cloud Firestore structures:
+//
+// Collection: users
+// Document ID: Firebase Auth UID ({uid})
+// Fields (NO passwordHash or credentials permitted):
+//   - uid: string (required, immutable, == doc ID, 1..128 chars) - Firebase Auth UID
+//   - username: string (required, owner-immutable, 2..64 chars) - Login identifier / student ID
+//   - displayName: string (required, owner-immutable, 1..64 chars) - Display name
+//   - role: string (required, owner-immutable, 'user' | 'admin') - Authorization role
+//   - email: string (optional, owner-immutable, <= 128 chars, valid email or '') - Auth email
+//   - createdAt: string (optional, immutable once set, <= 64 chars, ISO 8601 or '') - Creation timestamp
+//   - lastLoginAt: string (optional, <= 64 chars, ISO 8601 or '') - Last login timestamp
+//
+// Collection: assignments
+// Document ID: {assignmentId} (1..128 chars)
+// Fields:
+//   - id: string (required, immutable, == assignmentId, 1..128 chars)
+//   - title: string (required, 1..200 chars)
+//   - subjectId: string (required, 1..64 chars)
+//   - description: string (required, 0..5000 chars)
+//   - deadline: string (required, 1..64 chars, ISO 8601 date/datetime)
+//   - priority: string (required, 'high' | 'medium' | 'low')
+//   - status: string (required, 'todo' | 'in_progress' | 'completed' | 'submitted')
+//   - submissionType: string (required, 'classroom' | 'online' | 'paper' | 'email' | 'presentation' | 'other')
+//   - subtasks: list<Subtask> (required, max 50 items; {id, title, isCompleted})
+//   - attachments: list<AttachmentItem> (required, max 20 items; {id, name, url, size?})
+//   - driveAttachments: list<AttachmentItem> (optional, max 20 items; legacy alias)
+//   - estimatedMinutes: number (optional, 0..10000)
+//   - reminderMinutesBefore: number (optional, 0..43200)
+//   - reminderTriggered: bool (optional)
+//   - notes: string (optional, 0..5000 chars)
+//   - scope: string (required, 'class' | 'personal'; immutable for non-admins)
+//   - ownerUsername: string (optional, 0..64 chars)
+//   - ownerUid: string (required, '' for 'class', request.auth.uid for 'personal'; immutable for non-admins)
+//   - createdBy: string (optional, 0..64 chars)
+//   - createdAt: string (required, immutable, ISO 8601 date/datetime, <= 64 chars)
+//   - updatedAt: string (required, ISO 8601 date/datetime, <= 64 chars)
+//
+// Collection: schedule
+// Document ID: {courseId} (1..128 chars)
+// Fields:
+//   - id: string (required, immutable, == courseId, 1..128 chars)
+//   - dayOfWeek: int (required, 1..7)
+//   - period: int (required, 1..11)
+//   - courseName: string (required, 1..200 chars)
+//   - teacher: string (required, 0..100 chars)
+//   - classroom: string (required, 0..100 chars)
+//   - category: string (optional, 0..64 chars)
+//   - color: string (optional, 0..64 chars)
+//   - note: string (optional, 0..1000 chars)
+//
+// Collection: subjects
+// Document ID: {subjectId} (1..128 chars)
+// Fields:
+//   - id: string (required, immutable, == subjectId, 1..128 chars)
+//   - name: string (required, 1..100 chars)
+//   - code: string (required, 1..32 chars)
+//   - color: string (required, 1..64 chars)
+//   - badgeBg: string (required, 1..128 chars)
+//   - badgeText: string (required, 1..128 chars)
+//   - badgeBorder: string (required, 1..128 chars)
+//   - accentBg: string (required, 1..128 chars)
+//   - icon: string (required, 1..64 chars)
+//
+// Collection: assignment_progress
+// Document ID: {progressId} = `${assignmentId}_${username.toLowerCase()}` (1..200 chars)
+// Fields:
+//   - id: string (required, immutable, == progressId, == `${assignmentId}_${username}`)
+//   - assignmentId: string (required, immutable, 1..128 chars)
+//   - ownerUid: string (required, immutable, 1..128 chars)
+//   - username: string (required, immutable for non-admins, 2..64 chars)
+//   - displayName: string (required, 1..64 chars)
+//   - status: string (required, 'todo' | 'in_progress' | 'completed' | 'submitted')
+//   - completedAt: string (optional, <= 64 chars, ISO 8601 or '')
+//   - updatedAt: string (required, <= 64 chars, ISO 8601)
+//
+// Collection: audit_logs (append-only / immutable)
+// Document ID: {logId} (1..128 chars)
+// Fields:
+//   - id: string (required, == logId, 1..128 chars)
+//   - timestamp: string (required, ISO 8601, <= 64 chars)
+//   - category: string (required, 'auth' | 'assignment' | 'schedule' | 'backup' | 'security' | 'user')
+//   - action: string (required, 1..128 chars)
+//   - level: string (required, 'info' | 'warn' | 'error' | 'security')
+//   - actor: map (required; keys: uid, username, displayName, role, email?, expiresAt?)
+//   - target: string (optional, 0..200 chars)
+//   - details: string (required, 0..1000 chars)
+//   - hash: string (required, 1..128 chars)
+//   - metadata: map (optional, max 20 keys)
+//
+// Collection: test
+// Document ID: {docId}
+//   - Admin-only connectivity check document.
+//
+// Note on date validation: This app currently stores dates as ISO 8601 strings
+// (including YYYY-MM-DDTHH:mm). Regex checks verify format only, not calendar
+// logic (e.g., Feb 31st). Migrating audit/creation timestamps to native
+// Firestore `timestamp` fields checked against `request.time` is recommended
+// for production hardening.
+//
+// Note on list validation: CEL cannot iterate arbitrary-length lists, so
+// subtask and attachment validators enforce strict list size caps and validate
+// the shape of the first element when non-empty.
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Helper to check valid document IDs
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserDoc() {
+      return isAuthenticated() && exists(userDocPath(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    // Authority source: trusted users/{uid}.role document provisioned by admin only.
+    // Non-admins cannot create user docs or modify the role field.
+    function isAdmin() {
+      return hasUserDoc() && getUserData().role == 'admin';
+    }
+
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128;
     }
 
-    // Helper to validate assignment document payload
-    function isValidAssignment(data) {
-      return data.title is string && data.title.size() > 0 && data.title.size() <= 200
-        && data.subjectId is string && data.subjectId.size() <= 64
-        && data.deadline is string && data.deadline.size() <= 64
-        && data.priority in ['high', 'medium', 'low']
-        && data.status in ['todo', 'in_progress', 'completed', 'submitted'];
+    function isValidProgressId(id) {
+      return id is string && id.size() > 0 && id.size() <= 200;
     }
 
-    // Helper to validate audit log document payload
-    function isValidAuditLog(data) {
-      return data.category is string && data.category.size() <= 64
-        && data.action is string && data.action.size() <= 128
-        && data.details is string && data.details.size() <= 1000;
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
     }
 
-    // Helper to validate user account document payload
-    function isValidUser(data) {
-      return data.username is string && data.username.size() >= 2 && data.username.size() <= 64
-        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isCreatedAtImmutable() {
+      return !('createdAt' in resource.data)
+        || (request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 128
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidAttachmentUrl(url) {
+      return url == '#' || isValidUrl(url);
+    }
+
+    // Matches ISO 8601 date-time strings including YYYY-MM-DDTHH:mm and full UTC/offset timestamps.
+    function isValidDateString(dateStr) {
+      return dateStr is string
+        && dateStr.size() <= 64
+        && dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})?)?$");
+    }
+
+    function isValidOptionalDateString(data, field) {
+      return !(field in data)
+        || (data[field] is string && (data[field] == '' || isValidDateString(data[field])));
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    function isValidStatusValue(status) {
+      return status in ['todo', 'in_progress', 'completed', 'submitted'];
+    }
+
+    // ===============================================================
+    // Domain Validators (invoked on BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, docId) {
+      return hasOnlyAllowedFields(data, [
+          'uid', 'username', 'displayName', 'role', 'email', 'createdAt', 'lastLoginAt'
+        ])
+        && hasRequiredFields(data, ['uid', 'username', 'displayName', 'role'])
+        && isValidString(data.uid, 1, 128)
+        && data.uid == docId
+        && isValidString(data.username, 2, 64)
+        && isValidString(data.displayName, 1, 64)
         && data.role in ['user', 'admin']
-        && data.passwordHash is string && data.passwordHash.size() >= 10;
+        && (!('email' in data) || (data.email is string && (data.email == '' || isValidEmail(data.email))))
+        && isValidOptionalDateString(data, 'createdAt')
+        && isValidOptionalDateString(data, 'lastLoginAt');
     }
 
-    // Assignments collection
+    function isOwnerLastLoginUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastLoginAt'])
+        && areImmutableFieldsUnchanged([
+          'uid', 'username', 'displayName', 'role', 'email', 'createdAt'
+        ]);
+    }
+
+    function isValidSubtask(item) {
+      return item is map
+        && item.keys().hasOnly(['id', 'title', 'isCompleted'])
+        && item.keys().hasAll(['id', 'title', 'isCompleted'])
+        && isValidString(item.id, 1, 128)
+        && isValidString(item.title, 1, 300)
+        && item.isCompleted is bool;
+    }
+
+    function isValidAttachment(item) {
+      return item is map
+        && item.keys().hasOnly(['id', 'name', 'url', 'size'])
+        && item.keys().hasAll(['id', 'name', 'url'])
+        && isValidString(item.id, 1, 128)
+        && isValidString(item.name, 1, 200)
+        && isValidAttachmentUrl(item.url)
+        && (!('size' in item) || isValidString(item.size, 0, 64));
+    }
+
+    function isValidAssignment(data, assignmentId) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'title', 'subjectId', 'description', 'deadline', 'priority',
+          'status', 'submissionType', 'subtasks', 'attachments', 'driveAttachments',
+          'estimatedMinutes', 'reminderMinutesBefore', 'reminderTriggered',
+          'notes', 'scope', 'ownerUsername', 'ownerUid', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && hasRequiredFields(data, [
+          'id', 'title', 'subjectId', 'description', 'deadline', 'priority',
+          'status', 'submissionType', 'subtasks', 'attachments', 'scope',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == assignmentId
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.subjectId, 1, 64)
+        && isValidString(data.description, 0, 5000)
+        && isValidDateString(data.deadline)
+        && data.priority in ['high', 'medium', 'low']
+        && isValidStatusValue(data.status)
+        && data.submissionType in ['classroom', 'online', 'paper', 'email', 'presentation', 'other']
+        && isValidList(data.subtasks, 50)
+        && (data.subtasks.size() == 0 || isValidSubtask(data.subtasks[0]))
+        && isValidList(data.attachments, 20)
+        && (data.attachments.size() == 0 || isValidAttachment(data.attachments[0]))
+        && (!('driveAttachments' in data) || (
+          isValidList(data.driveAttachments, 20)
+          && (data.driveAttachments.size() == 0 || isValidAttachment(data.driveAttachments[0]))
+        ))
+        && (!('estimatedMinutes' in data) || (
+          data.estimatedMinutes is number
+          && data.estimatedMinutes >= 0
+          && data.estimatedMinutes <= 10000
+        ))
+        && (!('reminderMinutesBefore' in data) || (
+          data.reminderMinutesBefore is number
+          && data.reminderMinutesBefore >= 0
+          && data.reminderMinutesBefore <= 43200
+        ))
+        && (!('reminderTriggered' in data) || data.reminderTriggered is bool)
+        && isValidOptionalString(data, 'notes', 0, 5000)
+        && data.scope in ['class', 'personal']
+        && isValidOptionalString(data, 'ownerUsername', 0, 64)
+        && data.ownerUid is string
+        && data.ownerUid.size() <= 128
+        && (
+          (data.scope == 'class' && data.ownerUid == '')
+          || (data.scope == 'personal' && data.ownerUid.size() > 0)
+        )
+        && isValidOptionalString(data, 'createdBy', 0, 64)
+        && isValidDateString(data.createdAt)
+        && isValidDateString(data.updatedAt);
+    }
+
+    function isValidCourse(data, courseId) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'dayOfWeek', 'period', 'courseName', 'teacher',
+          'classroom', 'category', 'color', 'note'
+        ])
+        && hasRequiredFields(data, [
+          'id', 'dayOfWeek', 'period', 'courseName', 'teacher', 'classroom'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == courseId
+        && data.dayOfWeek is int && data.dayOfWeek >= 1 && data.dayOfWeek <= 7
+        && data.period is int && data.period >= 1 && data.period <= 11
+        && isValidString(data.courseName, 1, 200)
+        && isValidString(data.teacher, 0, 100)
+        && isValidString(data.classroom, 0, 100)
+        && isValidOptionalString(data, 'category', 0, 64)
+        && isValidOptionalString(data, 'color', 0, 64)
+        && isValidOptionalString(data, 'note', 0, 1000);
+    }
+
+    function isValidSubject(data, subjectId) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'name', 'code', 'color', 'badgeBg',
+          'badgeText', 'badgeBorder', 'accentBg', 'icon'
+        ])
+        && hasRequiredFields(data, [
+          'id', 'name', 'code', 'color', 'badgeBg',
+          'badgeText', 'badgeBorder', 'accentBg', 'icon'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == subjectId
+        && isValidString(data.name, 1, 100)
+        && isValidString(data.code, 1, 32)
+        && isValidString(data.color, 1, 64)
+        && isValidString(data.badgeBg, 1, 128)
+        && isValidString(data.badgeText, 1, 128)
+        && isValidString(data.badgeBorder, 1, 128)
+        && isValidString(data.accentBg, 1, 128)
+        && isValidString(data.icon, 1, 64);
+    }
+
+    function isValidProgress(data, progressId) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'assignmentId', 'ownerUid', 'username',
+          'displayName', 'status', 'completedAt', 'updatedAt'
+        ])
+        && hasRequiredFields(data, [
+          'id', 'assignmentId', 'ownerUid', 'username', 'displayName', 'status', 'updatedAt'
+        ])
+        && isValidProgressId(data.id)
+        && data.id == progressId
+        && isValidString(data.assignmentId, 1, 128)
+        && isValidString(data.ownerUid, 1, 128)
+        && isValidString(data.username, 2, 64)
+        && data.id == data.assignmentId + '_' + data.username.lower()
+        && isValidString(data.displayName, 1, 64)
+        && isValidStatusValue(data.status)
+        && isValidOptionalDateString(data, 'completedAt')
+        && isValidDateString(data.updatedAt);
+    }
+
+    function isValidAuditActor(actor) {
+      return actor is map
+        && actor.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'email', 'expiresAt'])
+        && actor.keys().hasAll(['uid', 'username', 'displayName', 'role'])
+        && isValidString(actor.uid, 1, 128)
+        && isValidString(actor.username, 1, 64)
+        && isValidString(actor.displayName, 1, 64)
+        && actor.role in ['admin', 'user']
+        && (!('email' in actor) || (actor.email is string && (actor.email == '' || isValidEmail(actor.email))))
+        && (!('expiresAt' in actor) || (actor.expiresAt is number && actor.expiresAt > 0));
+    }
+
+    function isValidAuditLog(data, logId) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'timestamp', 'category', 'action', 'level',
+          'actor', 'target', 'details', 'hash', 'metadata'
+        ])
+        && hasRequiredFields(data, [
+          'id', 'timestamp', 'category', 'action', 'level', 'actor', 'details', 'hash'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == logId
+        && isValidDateString(data.timestamp)
+        && data.category in ['auth', 'assignment', 'schedule', 'backup', 'security', 'user']
+        && isValidString(data.action, 1, 128)
+        && data.level in ['info', 'warn', 'error', 'security']
+        && isValidAuditActor(data.actor)
+        && isValidOptionalString(data, 'target', 0, 200)
+        && isValidString(data.details, 0, 1000)
+        && isValidString(data.hash, 1, 128)
+        && (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 20));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Users collection (contains PII: email; never allow blanket authenticated reads)
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(uid)
+        && isValidUser(request.resource.data, uid);
+      allow update: if isValidId(uid)
+        && isValidUser(request.resource.data, uid)
+        && (
+          (isAdmin() && areImmutableFieldsUnchanged(['uid']) && isCreatedAtImmutable())
+          || (isOwner(uid) && isOwnerLastLoginUpdate())
+        );
+      allow delete: if isAdmin() && uid != request.auth.uid;
+    }
+
+    // Assignments collection (class-wide or personal per ownerUid)
+    // Queries supported:
+    //   - Admin: collection('assignments')
+    //   - Student: where('scope', '==', 'class') AND where('ownerUid', '==', request.auth.uid)
     match /assignments/{assignmentId} {
-      allow read: if true;
-      allow write: if isValidId(assignmentId) && (request.resource == null || isValidAssignment(request.resource.data));
+      allow read: if isAuthenticated()
+        && (isAdmin() || resource.data.scope == 'class' || resource.data.ownerUid == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidId(assignmentId)
+        && isValidAssignment(request.resource.data, assignmentId)
+        && (
+          isAdmin()
+          || (
+            request.resource.data.scope == 'personal'
+            && request.resource.data.ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isAuthenticated()
+        && isValidId(assignmentId)
+        && isValidAssignment(request.resource.data, assignmentId)
+        && areImmutableFieldsUnchanged(['id', 'createdAt'])
+        && (
+          isAdmin()
+          || (
+            resource.data.scope == 'personal'
+            && resource.data.ownerUid == request.auth.uid
+            && request.resource.data.scope == 'personal'
+            && request.resource.data.ownerUid == resource.data.ownerUid
+          )
+        );
+      allow delete: if isAuthenticated()
+        && (
+          isAdmin()
+          || (resource.data.scope == 'personal' && resource.data.ownerUid == request.auth.uid)
+        );
     }
 
-    // Schedule collection
+    // Weekly schedule collection (authenticated read, admin write)
     match /schedule/{courseId} {
-      allow read: if true;
-      allow write: if isValidId(courseId);
+      allow read: if isAuthenticated();
+      allow create: if isAdmin()
+        && isValidId(courseId)
+        && isValidCourse(request.resource.data, courseId);
+      allow update: if isAdmin()
+        && isValidId(courseId)
+        && isValidCourse(request.resource.data, courseId)
+        && areImmutableFieldsUnchanged(['id']);
+      allow delete: if isAdmin();
     }
 
-    // Subjects collection
+    // Subjects collection (authenticated read, admin write)
     match /subjects/{subjectId} {
-      allow read: if true;
-      allow write: if isValidId(subjectId);
+      allow read: if isAuthenticated();
+      allow create: if isAdmin()
+        && isValidId(subjectId)
+        && isValidSubject(request.resource.data, subjectId);
+      allow update: if isAdmin()
+        && isValidId(subjectId)
+        && isValidSubject(request.resource.data, subjectId)
+        && areImmutableFieldsUnchanged(['id']);
+      allow delete: if isAdmin();
     }
 
-    // Audit logs collection (日誌記錄雲端儲存)
-    match /audit_logs/{logId} {
-      allow read: if true;
-      allow create: if isValidId(logId) && isValidAuditLog(request.resource.data);
-      allow update: if false; // Audit logs are immutable (不可竄改)
-      allow delete: if isValidId(logId);
-    }
-
-    // Users collection (帳號資料庫同步與驗證)
-    match /users/{username} {
-      allow read: if true;
-      allow write: if isValidId(username) && (request.resource == null || isValidUser(request.resource.data));
-    }
-
-    // Assignment progress collection (個人作業獨立完成進度)
+    // Individual assignment completion progress
+    // Queries supported:
+    //   - Admin: collection('assignment_progress') AND where('assignmentId', '==', assignmentId)
+    //   - Student: where('ownerUid', '==', request.auth.uid)
     match /assignment_progress/{progressId} {
-      allow read: if true;
-      allow write: if isValidId(progressId);
+      allow read: if isAuthenticated()
+        && (isAdmin() || resource.data.ownerUid == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidProgressId(progressId)
+        && isValidProgress(request.resource.data, progressId)
+        && (
+          isAdmin()
+          || (
+            request.resource.data.ownerUid == request.auth.uid
+            && hasUserDoc()
+            && request.resource.data.username.lower() == getUserData().username.lower()
+          )
+        );
+      allow update: if isAuthenticated()
+        && isValidProgressId(progressId)
+        && isValidProgress(request.resource.data, progressId)
+        && areImmutableFieldsUnchanged(['id', 'assignmentId', 'ownerUid', 'username'])
+        && (
+          isAdmin()
+          || resource.data.ownerUid == request.auth.uid
+        );
+      allow delete: if isAdmin();
     }
 
-    // Test connection doc
+    // Audit logs collection (append-only; admin read/delete only)
+    // Queries supported:
+    //   - Admin: orderBy('timestamp', 'desc'), limit(300)
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated()
+        && isValidId(logId)
+        && isValidAuditLog(request.resource.data, logId)
+        && (
+          isAdmin()
+          || (
+            request.resource.data.actor.uid == request.auth.uid
+            && request.resource.data.actor.role == 'user'
+          )
+        );
+      allow update: if false; // Audit logs are strictly immutable
+      allow delete: if isAdmin();
+    }
+
+    // Connectivity test document (admin only)
     match /test/{docId} {
-      allow read, write: if true;
+      allow read, write: if isAdmin();
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

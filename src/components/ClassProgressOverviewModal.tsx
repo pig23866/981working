@@ -6,14 +6,11 @@ import {
   Search,
   Filter,
   Users,
-  CheckSquare,
   AlertCircle,
   FileSpreadsheet,
-  Calendar,
-  Sparkles,
 } from 'lucide-react';
 import { Assignment, AppUser, AssignmentProgress, Subject, AssignmentStatus } from '../types';
-import { formatDateTimeDisplay, isDatePast } from '../lib/dateUtils';
+import { isDatePast } from '../lib/dateUtils';
 import { sanitizeCsvCell } from '../lib/integrity';
 
 interface ClassProgressOverviewModalProps {

@@ -7,3 +7,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local-only Git sync script (do not push)
+sync.sh

@@ -1,6 +1,5 @@
 import React from 'react';
 import { Assignment, Subject, AssignmentStatus, AssignmentProgress, UserRole } from '../types';
-import { STATUS_LABELS } from '../lib/constants';
 import { AssignmentCard } from './AssignmentCard';
 import { Plus } from 'lucide-react';
 

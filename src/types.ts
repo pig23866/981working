@@ -52,6 +52,7 @@ export interface Assignment {
   notes?: string;
   scope?: AssignmentScope; // 'class' = 全班作業(同步所有人), 'personal' = 個人作業(僅本人可見)
   ownerUsername?: string; // 當 scope === 'personal' 時之擁有者帳號 (lowercase)
+  ownerUid?: string; // 當 scope === 'personal' 時之 Firebase Auth UID
   createdBy?: string; // 建立者顯示名稱
   createdAt: string;
   updatedAt: string;
@@ -111,18 +112,21 @@ export interface CurrentClassStatus {
 export type UserRole = 'admin' | 'user';
 
 export interface AppUser {
+  uid: string; // Firebase Auth UID (matches Firestore users/{uid} doc ID)
   username: string; // '98210' | 'Admin' | custom
   displayName: string;
   role: UserRole;
-  passwordHash: string; // bcrypt hash
+  email?: string;
   createdAt?: string;
   lastLoginAt?: string;
 }
 
 export interface SessionUser {
+  uid: string;
   username: string;
   displayName: string;
   role: UserRole;
+  email?: string;
   expiresAt?: number;
 }
 
@@ -131,6 +135,7 @@ export type LogLevel = 'info' | 'warn' | 'error' | 'security';
 export type LogCategory = 'auth' | 'assignment' | 'schedule' | 'backup' | 'security' | 'user';
 
 export interface AuditLogActor {
+  uid?: string;
   username: string;
   displayName: string;
   role: UserRole;
@@ -174,6 +179,7 @@ export interface ScheduleBackupPayload {
 export interface AssignmentProgress {
   id: string; // Format: `${assignmentId}_${username.toLowerCase()}`
   assignmentId: string;
+  ownerUid: string; // Firebase Auth UID of the student owning this progress record
   username: string;
   displayName: string;
   status: AssignmentStatus; // 'todo' | 'in_progress' | 'completed' | 'submitted'

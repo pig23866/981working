@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import {
   Clock,
-  CheckCircle2,
-  Circle,
   FileText,
   Paperclip,
   ExternalLink,

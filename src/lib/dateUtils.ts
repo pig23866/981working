@@ -1,4 +1,4 @@
-import { UrgencyInfo, UrgencyLevel, AssignmentStatus } from '../types';
+import { UrgencyInfo, AssignmentStatus } from '../types';
 
 export function getUrgencyInfo(deadlineStr: string, status: AssignmentStatus): UrgencyInfo {
   if (status === 'completed' || status === 'submitted') {

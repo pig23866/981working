@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   Assignment,
   Subject,
@@ -27,7 +27,7 @@ import {
   logoutSession,
   syncUsersFromCloud,
   loadUsers,
-  ensureSeedUsersSyncedToCloud,
+  restoreFirebaseSession,
   OFFICIAL_STUDENT_SEEDS,
 } from './lib/auth';
 import { logAuditEvent } from './lib/auditLogger';
@@ -35,6 +35,7 @@ import { getUrgencyInfo } from './lib/dateUtils';
 import { sendBrowserNotification, playChime } from './lib/notifications';
 import { getSampleDemoAssignments } from './lib/initialData';
 import {
+  subscribeToFirebaseAuth,
   subscribeToAssignments,
   saveAssignmentToCloud,
   deleteAssignmentFromCloud,
@@ -79,7 +80,10 @@ function filterVisibleAssignments(items: Assignment[], user: SessionUser | null)
   const myUsername = user.username.toLowerCase();
   return items.filter((asg) => {
     if (asg.scope === 'personal') {
-      return (asg.ownerUsername || '').toLowerCase() === myUsername;
+      return (
+        asg.ownerUid === user.uid ||
+        (asg.ownerUsername || '').toLowerCase() === myUsername
+      );
     }
     return true;
   });
@@ -88,7 +92,11 @@ function filterVisibleAssignments(items: Assignment[], user: SessionUser | null)
 function canModifyAssignment(asg: Assignment, user: SessionUser | null): boolean {
   if (!user) return false;
   if (user.role === 'admin') return true;
-  return asg.scope === 'personal' && (asg.ownerUsername || '').toLowerCase() === user.username.toLowerCase();
+  return (
+    asg.scope === 'personal' &&
+    (asg.ownerUid === user.uid ||
+      (asg.ownerUsername || '').toLowerCase() === user.username.toLowerCase())
+  );
 }
 
 export default function App() {
@@ -109,8 +117,25 @@ export default function App() {
     localStorage.setItem('theme_mode', isDarkMode ? 'dark' : 'light');
   }, [isDarkMode]);
 
-  // Authentication & Role State (訪客不能存取內容需要登入)
+  // Authentication & Role State (訪客不能存取內容需要登入，由 Firebase Auth 驗證)
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(() => loadCurrentSession());
+  const [authReady, setAuthReady] = useState(false);
+
+  // Sync app session with Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = subscribeToFirebaseAuth(async (firebaseUser) => {
+      try {
+        const restored = await restoreFirebaseSession(firebaseUser);
+        setCurrentUser(restored);
+      } catch (err) {
+        console.error('Failed to restore Firebase Auth session:', err);
+        setCurrentUser(null);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
   const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState(false);
   const [isUserManagementOpen, setIsUserManagementOpen] = useState(false);
   const [isAuditLogModalOpen, setIsAuditLogModalOpen] = useState(false);
@@ -211,6 +236,7 @@ export default function App() {
     let hasLoadedCloudAssignments = false;
 
     const unsubscribeAssignments = subscribeToAssignments(
+      { role: currentUser.role, uid: currentUser.uid },
       (cloudAssignments) => {
         const visibleAssignments = filterVisibleAssignments(cloudAssignments, currentUser);
         if (!hasLoadedCloudAssignments) {
@@ -252,10 +278,6 @@ export default function App() {
     // 最小權限原則：僅系統管理員需要同步與監聽全班帳號清單，學生端絕不拉取他人帳號資料
     let unsubscribeUsers: (() => void) | null = null;
     if (currentUser.role === 'admin') {
-      ensureSeedUsersSyncedToCloud().catch((err) => {
-        console.warn('Initial seed users upload notice:', err);
-      });
-
       unsubscribeUsers = subscribeToUsers(
         (cloudUsers) => {
           if (cloudUsers && cloudUsers.length > 0) {
@@ -341,7 +363,7 @@ export default function App() {
     } else {
       // 學生：只監聽個人的繳交進度（保護同儕隱私，不對學生公開他人進度）
       const unsubscribe = subscribeToUserProgress(
-        currentUser.username,
+        currentUser.uid,
         (userProgresses) => {
           setProgressList(userProgresses);
         },
@@ -536,6 +558,12 @@ export default function App() {
               ? existing.ownerUsername
               : currentUser.username.toLowerCase())
           : undefined,
+      ownerUid:
+        normalizedScope === 'personal'
+          ? (isEditing && existing?.ownerUid && currentUser.role === 'admin'
+              ? existing.ownerUid
+              : currentUser.uid)
+          : undefined,
       createdBy: assignmentToSave.createdBy || existing?.createdBy || currentUser.username,
     };
 
@@ -717,6 +745,7 @@ export default function App() {
     const progressEntry: AssignmentProgress = {
       id: progressId,
       assignmentId,
+      ownerUid: currentUser.uid,
       username: currentUser.username,
       displayName: currentUser.displayName,
       status: newStatus,
@@ -762,6 +791,7 @@ export default function App() {
     const progressEntry: AssignmentProgress = {
       id: progressId,
       assignmentId,
+      ownerUid: student.uid,
       username: student.username,
       displayName: student.displayName,
       status: newStatus,
@@ -832,7 +862,7 @@ export default function App() {
     setIsAssignmentModalOpen(true);
   };
 
-  const handleOpenAddModal = (defaultStatus?: AssignmentStatus, defaultSubjectId?: string) => {
+  const handleOpenAddModal = (_defaultStatus?: AssignmentStatus, defaultSubjectId?: string) => {
     setEditingAssignment(null);
     setPrefillAssignmentData(null);
     if (defaultSubjectId) {
@@ -875,6 +905,7 @@ export default function App() {
         progresses: cloudProgresses,
       } = await manualSyncAllData({
         role: currentUser.role,
+        uid: currentUser.uid,
         username: currentUser.username,
       });
 
@@ -896,7 +927,11 @@ export default function App() {
           setProgressList(cloudProgresses);
         } else {
           const myUsername = currentUser.username.toLowerCase();
-          setProgressList(cloudProgresses.filter((p) => p.username.toLowerCase() === myUsername));
+          setProgressList(
+            cloudProgresses.filter(
+              (p) => p.ownerUid === currentUser.uid || p.username.toLowerCase() === myUsername
+            )
+          );
         }
       }
 
@@ -911,6 +946,15 @@ export default function App() {
       console.error('Failed to sync data manually:', err);
     }
   };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-slate-600 dark:text-slate-300">
+        <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mb-3" />
+        <p className="text-xs font-medium">正在驗證登入狀態...</p>
+      </div>
+    );
+  }
 
   // If visitor is not logged in: display LoginView (訪客不能存取內容需要登入)
   if (!currentUser) {

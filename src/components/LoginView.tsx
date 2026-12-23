@@ -106,7 +106,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 spellCheck="false"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="請輸入帳號"
+                placeholder="請輸入帳號或 Email"
                 className="w-full pl-10 pr-4 py-3 sm:py-2.5 text-sm bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 text-slate-900 dark:text-white font-medium placeholder-slate-400"
               />
             </div>

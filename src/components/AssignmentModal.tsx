@@ -4,13 +4,10 @@ import {
   Plus,
   Trash2,
   Clock,
-  Calendar,
-  AlertCircle,
   FileText,
   ChevronDown,
   ChevronUp,
   Paperclip,
-  CheckCircle2,
   BookOpen,
   User,
   Users,
@@ -27,7 +24,7 @@ import {
   CourseEntry,
   SessionUser,
 } from '../types';
-import { SUBMISSION_LABELS, PRIORITY_LABELS } from '../lib/constants';
+import { SUBMISSION_LABELS } from '../lib/constants';
 import { formatDateForInput } from '../lib/dateUtils';
 import { sanitizeHttpUrl } from '../lib/integrity';
 
@@ -52,7 +49,6 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
   onClose,
   onSave,
   subjects,
-  courses = [],
   currentUser,
   initialData,
   prefillData,
@@ -191,6 +187,10 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
         scope === 'personal'
           ? initialData?.ownerUsername || currentUser.username.toLowerCase()
           : undefined,
+      ownerUid:
+        scope === 'personal'
+          ? initialData?.ownerUid || currentUser.uid
+          : undefined,
       createdBy: initialData?.createdBy || currentUser.displayName,
       createdAt: initialData?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -199,9 +199,6 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
     onSave(assignmentToSave);
     onClose();
   };
-
-  // Find selected subject info for display
-  const currentSubject = subjects.find((s) => s.id === subjectId);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs modal-backdrop">

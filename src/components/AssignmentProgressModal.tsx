@@ -12,8 +12,7 @@ import {
   GraduationCap,
 } from 'lucide-react';
 import { Assignment, AppUser, AssignmentProgress, AssignmentStatus } from '../types';
-import { formatDateTimeDisplay, getUrgencyInfo } from '../lib/dateUtils';
-import { STATUS_LABELS } from '../lib/constants';
+import { formatDateTimeDisplay } from '../lib/dateUtils';
 
 interface AssignmentProgressModalProps {
   isOpen: boolean;
@@ -103,7 +102,6 @@ export const AssignmentProgressModal: React.FC<AssignmentProgressModalProps> = (
   const totalCount = studentList.length;
   const completedCount = completedStudents.length;
   const percentage = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
-  const urgency = getUrgencyInfo(assignment.deadline, assignment.status);
 
   const handleToggle = async (student: AppUser) => {
     const prog = studentProgressMap.get(student.username.toLowerCase());

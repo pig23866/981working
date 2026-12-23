@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Calendar,
-  Clock,
   MapPin,
   User,
   Plus,
@@ -10,7 +8,6 @@ import {
   RotateCcw,
   Edit2,
   Info,
-  ExternalLink,
 } from 'lucide-react';
 import { CourseEntry } from '../types';
 import {

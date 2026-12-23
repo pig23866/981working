@@ -8,10 +8,9 @@ import {
   CheckCircle2,
   AlertCircle,
   Shield,
-  UserCheck,
 } from 'lucide-react';
 import { SessionUser } from '../types';
-import { changePassword, loadUsers, validatePasswordStrength } from '../lib/auth';
+import { changeOwnPasswordAsync, validatePasswordStrength } from '../lib/auth';
 import { playChime } from '../lib/notifications';
 import confetti from 'canvas-confetti';
 
@@ -26,7 +25,6 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   onClose,
   currentUser,
 }) => {
-  const [targetUsername, setTargetUsername] = useState(currentUser.username);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -39,10 +37,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   if (!isOpen) return null;
 
   const isAdmin = currentUser.role === 'admin';
-  const allUsers = isAdmin ? loadUsers() : [];
-  const isModifyingOtherUser = isAdmin && targetUsername.toLowerCase() !== currentUser.username.toLowerCase();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
     setSuccessMessage('');
@@ -58,39 +54,29 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       return;
     }
 
-    if (!isModifyingOtherUser && !oldPassword) {
+    if (!oldPassword) {
       setErrorMessage('請輸入目前舊密碼');
       return;
     }
 
     setIsSubmitting(true);
+    const result = await changeOwnPasswordAsync(oldPassword, newPassword, currentUser);
+    setIsSubmitting(false);
 
-    setTimeout(() => {
-      const result = changePassword(
-        targetUsername,
-        oldPassword,
-        newPassword,
-        isModifyingOtherUser, // Admin can override without old password
-        currentUser
-      );
-
-      setIsSubmitting(false);
-
-      if (result.success) {
-        setSuccessMessage('密碼修改成功！新密碼已儲存更新。');
-        playChime('success');
-        confetti({ particleCount: 40, spread: 50, origin: { y: 0.7 } });
-        setOldPassword('');
-        setNewPassword('');
-        setConfirmPassword('');
-        setTimeout(() => {
-          onClose();
-        }, 1200);
-      } else {
-        setErrorMessage(result.error || '密碼修改失敗');
-        playChime('urgent');
-      }
-    }, 200);
+    if (result.success) {
+      setSuccessMessage('密碼修改成功！新密碼已透過 Firebase Auth 更新。');
+      playChime('success');
+      confetti({ particleCount: 40, spread: 50, origin: { y: 0.7 } });
+      setOldPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setTimeout(() => {
+        onClose();
+      }, 1200);
+    } else {
+      setErrorMessage(result.error || '密碼修改失敗');
+      playChime('urgent');
+    }
   };
 
   return (
@@ -121,54 +107,28 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
         {/* Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          {/* Admin selecting target user */}
+          {/* Old password */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              目前舊密碼 <span className="text-red-500">*</span>
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                required
+                value={oldPassword}
+                onChange={(e) => setOldPassword(e.target.value)}
+                placeholder="請輸入目前密碼"
+                className="w-full pl-10 pr-10 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 dark:text-white"
+              />
+            </div>
+          </div>
+
           {isAdmin && (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                選擇欲修改密碼的帳號 (管理員特權)
-              </label>
-              <select
-                value={targetUsername}
-                onChange={(e) => {
-                  setTargetUsername(e.target.value);
-                  setErrorMessage('');
-                  setSuccessMessage('');
-                }}
-                className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
-              >
-                {allUsers.map((u) => (
-                  <option key={u.username} value={u.username}>
-                    {u.displayName} ({u.role === 'admin' ? '管理員' : '學生'})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {/* Old password (not needed if admin editing another user) */}
-          {!isModifyingOtherUser && (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                目前舊密碼 <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type={showPasswords ? 'text' : 'password'}
-                  required
-                  value={oldPassword}
-                  onChange={(e) => setOldPassword(e.target.value)}
-                  placeholder="請輸入目前密碼"
-                  className="w-full pl-10 pr-10 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
-          )}
-
-          {isModifyingOtherUser && (
             <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/50 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 text-xs flex items-center gap-2">
               <Shield className="w-4 h-4 text-purple-600 shrink-0" />
-              <span>管理員身分：可直接重設目標使用者密碼，無需輸入舊密碼。</span>
+              <span>基於安全原則，此處僅修改您自己的密碼；如需重設其他帳號密碼，請前往 Firebase Console → Authentication 操作。</span>
             </div>
           )}
 
