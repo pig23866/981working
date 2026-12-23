@@ -33,7 +33,7 @@
 ### 5. 資料完整性保護與稽核日誌
 - **標準 UTF-8 SHA-256 完整性校驗**：本地儲存（Session、作業、課表、日誌、防暴力破解計數）與 JSON 備份檔皆採標準 UTF-8 SHA-256 雜湊驗證（支援向下相容舊版雜湊並靜默升級）。
 - **審計日誌系統（Audit Log Modal）**：記錄登入、修改密碼、帳號管理、備份操作與完整性修復事件，同步儲存至 Firestore 並禁止修改。
-- **安全分析報告**：詳細弱點分析請參考 [SECURITY_ANALYSIS.md](./SECURITY_ANALYSIS.md)。
+- **安全分析報告**：詳細弱點分析請參考 [SECURITY_ANALYSIS.md](./docs/SECURITY_ANALYSIS.md)。
 
 ### 6. 資料備份與還原
 - **一鍵 JSON 匯出／匯入**：支援作業清單與課表的完整 JSON 備份、Checksum 驗證與欄位淨化（URL / 類型 / 長度檢查）。
@@ -167,10 +167,10 @@ npm run clean
 │   ├── main.tsx                   # React 渲染入口
 │   ├── types.ts                   # 全域 TypeScript 型別定義
 │   └── index.css                  # Tailwind CSS v4 樣式
+├── docs/                          # 非程式碼文件與簡報（變更報告、安全分析、簡報）
 ├── firestore.rules                # Cloud Firestore 安全規則
 ├── server.ts                      # 生產環境 Express 安全靜態伺服器
 ├── start.sh                       # 本地服務啟動腳本
-├── SECURITY_ANALYSIS.md           # 系統安全性分析報告
 ├── tsconfig.json                  # TypeScript 嚴格模式設定
 ├── vite.config.ts                 # Vite、PWA 與 manualChunks 拆分設定
 └── package.json                   # 專案相依與 npm 指令
